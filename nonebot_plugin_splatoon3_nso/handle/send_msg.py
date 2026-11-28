@@ -384,27 +384,30 @@ async def send_msg(bot: Bot, event: Event, msg: str | bytes, file_name="", skip_
         elif isinstance(bot, QQ_Bot):
             try:
                 url, image_size = await _get_image_url_and_size(img)
-                message = QQ_MsgSeg.image(url)
                 # logger.info("url:" + url)
                 if url:
-                    if for_push:
-                        # 判断是c2c私聊还是全量群聊
-                        if isinstance(event, QQ_C2CME):
-                            # qq私聊转主动消息
-                            await bot.send_to_c2c(
-                                openid=event.author.id,
-                                message=message,
-                                msg_id="",
-                            )
-                        if type(event) == QQ_GME:
-                            # qq全量群内要推送消息，需要专门转主动消息
-                            await bot.send_to_group(
-                                group_openid=event.group_openid,
-                                message=message,
-                                msg_id="",
-                            )
-                    else:
-                        await bot.send(event, message=message)
+                    message = QQ_MsgSeg.image(url)
+                else:
+                    # 未配置cos或kook图床时，直接通过qq富媒体接口上传图片
+                    message = QQ_MsgSeg.file_image(img)
+                if for_push:
+                    # 判断是c2c私聊还是全量群聊
+                    if isinstance(event, QQ_C2CME):
+                        # qq私聊转主动消息
+                        await bot.send_to_c2c(
+                            openid=event.author.id,
+                            message=message,
+                            msg_id="",
+                        )
+                    if type(event) == QQ_GME:
+                        # qq全量群内要推送消息，需要专门转主动消息
+                        await bot.send_to_group(
+                            group_openid=event.group_openid,
+                            message=message,
+                            msg_id="",
+                        )
+                else:
+                    await bot.send(event, message=message)
             except QQ_ActionFailed as e:
                 if "消息被去重" in str(e):
                     pass
