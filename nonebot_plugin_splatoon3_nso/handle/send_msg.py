@@ -4,6 +4,9 @@ from ..utils import DIR_RESOURCE, get_msg_id, get_time_now_china, trigger_with_p
 from ..utils.bot import *
 from ..config import plugin_config
 from ..utils.cos_upload import cos_uploader, cos_upload_file
+import time
+
+from nonebot.adapters.qq.models import Media
 
 require("nonebot_plugin_htmlrender")
 from nonebot_plugin_htmlrender import md_to_pic
@@ -121,6 +124,13 @@ async def notify_to_private(platform: str, user_id: str, msg: str):
         kook_bot = bots.get(notify_kk_bot_id)
         if kook_bot:
             bot = kook_bot
+
+    # discord平台
+    elif platform == "Discord":
+        for k, b in bots.items():
+            if isinstance(b, Dc_Bot):
+                bot = b
+                break
 
     if bot:
         # 发送私信
@@ -337,6 +347,8 @@ async def send_msg(bot: Bot, event: Event, msg: str | bytes, file_name="", skip_
                     await bot.send(event, message=msg)
                 else:
                     logger.warning(f"QQ send msg error: {e}")
+        elif isinstance(bot, Dc_Bot):
+            await bot.send(event, message=Dc_MsgSeg.text(msg), reply_message=reply_mode)
 
     elif isinstance(msg, bytes):
         # 图片
@@ -396,6 +408,12 @@ async def send_msg(bot: Bot, event: Event, msg: str | bytes, file_name="", skip_
                             )
                     else:
                         await bot.send(event, message=message)
+                elif isinstance(event, (QQ_C2CME, QQ_GME)):
+                    # 未配置cos或kook图床时，私聊/群聊通过qq分片上传发送图片
+                    await _qq_send_image_chunked(bot, event, img, for_push)
+                else:
+                    # 未配置图床时，频道消息通过频道接口直接上传图片
+                    await bot.send(event, message=QQ_MsgSeg.file_image(img))
             except QQ_ActionFailed as e:
                 if "消息被去重" in str(e):
                     pass
@@ -407,6 +425,10 @@ async def send_msg(bot: Bot, event: Event, msg: str | bytes, file_name="", skip_
                     await bot.send(event, message=msg)
                 else:
                     logger.warning(f"QQ send msg error: {e}")
+        elif isinstance(bot, Dc_Bot):
+            up_file_name = file_name if file_name else "temp.png"
+            await bot.send(event, message=Dc_MsgSeg.attachment(file=up_file_name, content=img),
+                           reply_message=reply_mode)
 
     if not skip_ad and trigger_with_probability():
         if isinstance(bot, QQ_Bot):
@@ -429,6 +451,8 @@ async def send_channel_msg(bot: Bot, source_id, msg: str | bytes):
                 logger.warning(f"主动消息发送失败，api操作结果为{e.__dict__}")
         elif isinstance(bot, Tg_Bot):
             await bot.send_message(chat_id=source_id, text=msg)
+        elif isinstance(bot, Dc_Bot):
+            await bot.send_to(channel_id=source_id, message=Dc_MsgSeg.text(msg))
     elif isinstance(msg, bytes):
         # 图片
         img = msg
@@ -444,6 +468,9 @@ async def send_channel_msg(bot: Bot, source_id, msg: str | bytes):
                 logger.warning(f"主动消息发送失败，api操作结果为{e.__dict__}")
         elif isinstance(bot, Tg_Bot):
             await bot.send_photo(source_id, img)
+        elif isinstance(bot, Dc_Bot):
+            await bot.send_to(channel_id=source_id,
+                              message=Dc_MsgSeg.attachment(file="temp.png", content=img))
 
 
 async def send_private_msg(bot: Bot, source_id, msg: str | bytes, event=None):
@@ -465,6 +492,9 @@ async def send_private_msg(bot: Bot, source_id, msg: str | bytes, event=None):
                 logger.warning(f"主动消息发送失败，api操作结果为{e.__dict__}")
         elif isinstance(bot, Tg_Bot):
             await bot.send_message(chat_id=source_id, text=msg)
+        elif isinstance(bot, Dc_Bot):
+            channel = await bot.create_DM(recipient_id=source_id)
+            await bot.send_to(channel_id=channel.id, message=Dc_MsgSeg.text(msg))
 
     elif isinstance(msg, bytes):
         # 图片
@@ -476,13 +506,22 @@ async def send_private_msg(bot: Bot, source_id, msg: str | bytes, event=None):
             try:
                 url, image_size = await _get_image_url_and_size(img)
                 # 只允许主动的c2c消息
-                await bot.send_to_c2c(openid=source_id, message=QQ_MsgSeg.image(url))
+                if url:
+                    await bot.send_to_c2c(openid=source_id, message=QQ_MsgSeg.image(url))
+                else:
+                    # 未配置cos或kook图床时，通过qq分片上传发送图片
+                    media = await _qq_upload_image(bot, img, openid=source_id)
+                    await bot.post_c2c_messages(openid=source_id, msg_type=7, media=media)
             except QQ_AuditException as e:
                 logger.warning(f"主动消息审核结果为{e.__dict__}")
             except QQ_ActionFailed as e:
                 logger.warning(f"主动消息发送失败，api操作结果为{e.__dict__}")
         elif isinstance(bot, Tg_Bot):
             await bot.send_photo(source_id, img)
+        elif isinstance(bot, Dc_Bot):
+            channel = await bot.create_DM(recipient_id=source_id)
+            await bot.send_to(channel_id=channel.id,
+                              message=Dc_MsgSeg.attachment(file="temp.png", content=img))
 
 
 async def _qq_bot_send_md(bot: QQ_Bot, event: Event, qq_md):
@@ -494,6 +533,55 @@ async def _qq_bot_send_md(bot: QQ_Bot, event: Event, qq_md):
             pass
         else:
             logger.warning(f"QQ send msg error: {e}")
+
+
+async def _qq_upload_image(bot: QQ_Bot, img: bytes, openid: str = "", group_openid: str = "") -> Media:
+    """通过qq分片上传图片，返回可用于发送消息的media（c2c私聊传openid，群聊传group_openid）
+
+    adapter 只在文件大于10MB时才自动走分片上传，这里直接调用分片接口，避免旧富媒体接口约2s的上传超时
+    """
+    start = time.monotonic()
+    if openid:
+        scene = "c2c"
+        upload = await bot.post_c2c_upload(
+            openid=openid, file_type=1, file_name="image.png", file_data=img, srv_send_msg=False
+        )
+    else:
+        scene = "group"
+        upload = await bot.post_group_upload(
+            group_openid=group_openid, file_type=1, file_name="image.png", file_data=img, srv_send_msg=False
+        )
+    logger.info(f"qq {scene}分片上传图片 {len(img) / 1024:.0f}KB，用时 {time.monotonic() - start:.2f}s")
+    return Media(file_info=upload.file_info)
+
+
+async def _qq_send_image_chunked(bot: QQ_Bot, event: Event, img: bytes, for_push: bool):
+    """通过qq分片上传发送图片（c2c私聊、群聊）"""
+    if isinstance(event, QQ_C2CME):
+        openid = event.author.id
+        media = await _qq_upload_image(bot, img, openid=openid)
+        if for_push:
+            # qq私聊转主动消息
+            await bot.post_c2c_messages(openid=openid, msg_type=7, media=media, msg_id="")
+        else:
+            event._reply_seq += 1
+            await bot.post_c2c_messages(
+                openid=openid, msg_type=7, media=media, msg_id=event.id, msg_seq=event._reply_seq
+            )
+    elif isinstance(event, QQ_GME):
+        if for_push and type(event) != QQ_GME:
+            # 与原逻辑一致：仅全量群内推送转主动消息
+            return
+        group_openid = event.group_openid
+        media = await _qq_upload_image(bot, img, group_openid=group_openid)
+        if for_push:
+            # qq全量群内要推送消息，需要专门转主动消息
+            await bot.post_group_messages(group_openid=group_openid, msg_type=7, media=media, msg_id="")
+        else:
+            event._reply_seq += 1
+            await bot.post_group_messages(
+                group_openid=group_openid, msg_type=7, media=media, msg_id=event.id, msg_seq=event._reply_seq
+            )
 
 
 async def _get_image_url_and_size(img_data: bytes) -> tuple[str, tuple[int, int]]:
