@@ -819,48 +819,48 @@ async def seed_export(bot: Bot, event: Event, matcher: Matcher):
         model_add_seed_export(export_row)
 
         # 校验当前sp_id是否位于连坐名单
-        if user.game_sp_id in BAN_USER_SP_ID_LIST:
-            # 发现被封号后，用户更换的新账号直接连坐封号
-            msg = "你已无权使用小鱿鱿bot，若存在误封，请联系q群827977720"
-            await send_msg(bot, event, msg=msg)
-            await add_blacklist_msg_id(msg_id)
-            write_text = f"[自动连坐封禁]:msg_id:{msg_id},会话昵称:{user.user_name},观星导出sp_id:{user.game_sp_id},位于连坐名单，已自动封禁"
-            BAN_USER_SP_ID_LIST.append(user.game_sp_id)
-            logger.warning(write_text)
-            # 写登陆到文件
-            write_login_text(msg_id, text=write_text)
-            await notify_to_channel(write_text)
-            return
+        # if user.game_sp_id in BAN_USER_SP_ID_LIST:
+        #     # 发现被封号后，用户更换的新账号直接连坐封号
+        #     msg = "你已无权使用小鱿鱿bot，若存在误封，请联系q群827977720"
+        #     await send_msg(bot, event, msg=msg)
+        #     await add_blacklist_msg_id(msg_id)
+        #     write_text = f"[自动连坐封禁]:msg_id:{msg_id},会话昵称:{user.user_name},观星导出sp_id:{user.game_sp_id},位于连坐名单，已自动封禁"
+        #     BAN_USER_SP_ID_LIST.append(user.game_sp_id)
+        #     logger.warning(write_text)
+        #     # 写登陆到文件
+        #     write_login_text(msg_id, text=write_text)
+        #     await notify_to_channel(write_text)
+        #     return
 
         # 校验导出是否合法
-        export_records = model_get_seed_export_cnt(platform, user_id)
-        if export_records and len(export_records) >= 3:
-            # 超过2条不同账号的导出，拒绝导出并直接封号  第三条数据被记录时封号
-            msg = "你已无权使用小鱿鱿bot，若存在误封，请联系q群827977720"
-            await send_msg(bot, event, msg=msg)
-            await add_blacklist_msg_id(msg_id)
-            # 计算汇总全部导出的账号情况
-            d_l = []
-            for record in export_records:
-                d = {
-                    "game_name": record.game_name,
-                    "game_sp_id": record.game_sp_id,
-                    "ns_name": record.ns_name,
-                    "ns_friend_code": record.ns_friend_code,
-                    "nsa_id": record.nsa_id,
-                    "first_export_time": str(record.first_export_time), # 返回都是东八区时区
-                    "last_export_time": str(record.last_export_time), # 返回都是东八区时区
-                    "cnt": record.count
-                }
-                d_l.append(d)
-            ban_str = json.dumps(d_l, ensure_ascii=False)
-            write_text = f"[自动封禁]:msg_id:{msg_id},会话昵称:{user.user_name},观星导出超过3个账号，已自动封禁，其他导出记录详情:{ban_str}"
-            BAN_USER_SP_ID_LIST.append(user.game_sp_id)
-            logger.warning(write_text)
-            # 写登陆到文件
-            write_login_text(msg_id, text=write_text)
-            await notify_to_channel(write_text)
-            return
+        # export_records = model_get_seed_export_cnt(platform, user_id)
+        # if export_records and len(export_records) >= 3:
+        #     # 超过2条不同账号的导出，拒绝导出并直接封号  第三条数据被记录时封号
+        #     msg = "你已无权使用小鱿鱿bot，若存在误封，请联系q群827977720"
+        #     await send_msg(bot, event, msg=msg)
+        #     await add_blacklist_msg_id(msg_id)
+        #     # 计算汇总全部导出的账号情况
+        #     d_l = []
+        #     for record in export_records:
+        #         d = {
+        #             "game_name": record.game_name,
+        #             "game_sp_id": record.game_sp_id,
+        #             "ns_name": record.ns_name,
+        #             "ns_friend_code": record.ns_friend_code,
+        #             "nsa_id": record.nsa_id,
+        #             "first_export_time": str(record.first_export_time), # 返回都是东八区时区
+        #             "last_export_time": str(record.last_export_time), # 返回都是东八区时区
+        #             "cnt": record.count
+        #         }
+        #         d_l.append(d)
+        #     ban_str = json.dumps(d_l, ensure_ascii=False)
+        #     write_text = f"[自动封禁]:msg_id:{msg_id},会话昵称:{user.user_name},观星导出超过3个账号，已自动封禁，其他导出记录详情:{ban_str}"
+        #     BAN_USER_SP_ID_LIST.append(user.game_sp_id)
+        #     logger.warning(write_text)
+        #     # 写登陆到文件
+        #     write_login_text(msg_id, text=write_text)
+        #     await notify_to_channel(write_text)
+        #     return
 
         file_name = export_data.get("file_name")
         json_bytes = export_data.get("json_bytes")
