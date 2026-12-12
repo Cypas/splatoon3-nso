@@ -121,13 +121,17 @@ class ReqClient:
                 await self._ensure_client_active()
                 response = await self.client.request(method, url, **kwargs)
                 return response
-            except (httpx.TransportError, httpx.RemoteProtocolError, RuntimeError, httpx.ConnectTimeout,
-                    httpx.ConnectTimeout) as e:
+            except (httpx.TransportError, httpx.RemoteProtocolError, RuntimeError) as e:
+                if self._closed:
+                    raise
                 retry_count += 1
                 if retry_count > max_retry:
                     raise
-                # 重建客户端并重试
-                await self.close()  # 关闭旧连接
+                if not self.client.is_closed:
+                    try:
+                        await self.client.aclose()
+                    except Exception:
+                        pass
                 self._init_client()
                 logger.warning(f"请求 {url} 失败，重试({retry_count}/{max_retry}): {e}")
         raise httpx.TransportError(f"请求 {url} 重试{max_retry}次后仍失败")
@@ -309,9 +313,8 @@ class HttpReq(object):
             with_proxy = True
 
         proxies = None
-        # 解析URL的域名并判断是否需要代理
         host = urllib.parse.urlparse(url).hostname
-        if not with_proxy and host in proxy_host_list:
+        if with_proxy or host in proxy_host_list:
             proxies = global_proxies
 
         with httpx.Client(
@@ -331,9 +334,8 @@ class HttpReq(object):
             with_proxy = True
 
         proxies = None
-        # 解析URL的域名并判断是否需要代理（新增host过滤逻辑）
         host = urllib.parse.urlparse(url).hostname
-        if not with_proxy and host in proxy_host_list:
+        if with_proxy or host in proxy_host_list:
             proxies = global_proxies
 
         with httpx.Client(
@@ -395,7 +397,7 @@ class AsHttpReq:
 
         # 2. 确定最终是否使用代理（结合显式参数+域名白名单）
         # 规则：with_proxy=True 或 域名在代理白名单中 → 使用代理
-        use_proxy = with_proxy or (domain in proxy_host_list)
+        use_proxy = bool(global_proxies) and (with_proxy or (domain in proxy_host_list))
 
         # 3. 生成分组Key（域名 + 代理标识）
         client_key = f"{domain}_{use_proxy}"
@@ -419,7 +421,7 @@ class AsHttpReq:
 
     # ===================== 新增：代理可用性检测 + 缓存 =====================
     @classmethod
-    @alru_cache(maxsize=None)  # 无上限缓存，靠过期时间控制
+    @alru_cache(maxsize=4)
     async def _check_proxy_available(cls, cache_key: str) -> ProxyStatus:
         """
         检测代理是否可用，带缓存（cache_key为随机值，用于控制过期）
@@ -449,7 +451,9 @@ class AsHttpReq:
         对外的代理检测方法（带自动过期缓存）
         原理：用当前时间戳//过期时间生成cache_key，相同key复用缓存，过期后自动生成新key
         """
-        cache_key = str(int(asyncio.get_event_loop().time()) // PROXY_CHECK_CACHE_EXPIRE)
+        if not global_proxies:
+            return False
+        cache_key = str(int(asyncio.get_running_loop().time()) // PROXY_CHECK_CACHE_EXPIRE)
         return await cls._check_proxy_available(cache_key)
 
     # ===================== 新增：直连请求兜底（无代理）=====================

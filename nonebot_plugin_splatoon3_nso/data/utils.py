@@ -1,5 +1,6 @@
 import copy
 import json
+import os
 from typing import Any, Coroutine
 
 from sqlalchemy import text, Row
@@ -43,19 +44,21 @@ class GlobalUserInfo:
 
 async def model_get_or_set_temp_image(_type, name: str, link=None, force=False) -> TempImageTable | None | Any:
     """获取或设置缓存图片"""
-    session = DBSession()
     if not name:
         return None
+    session = DBSession()
     name = name.replace("/", "-")
     row: TempImageTable = get_insert_or_update_obj(TempImageTable, {"type": _type, "name": name})
 
     download_flag: bool = False
     temp_image = TempImageTable()
     if row:
-        # 判断是否是用户图像缓存，并比对缓存数据是否需要更新, 图片名称是否为空
+        cached_path = f"{DIR_TEMP_IMAGE}/{_type}/{row.file_name}" if row.file_name else ""
+        file_missing = not cached_path or not os.path.isfile(cached_path) or os.path.getsize(cached_path) <= 200
+        # 判断是否是用户图像缓存，并比对缓存数据是否需要更新，以及本地缓存文件是否存在
         if (link and row.type in (
                 "friend_icon", 'ns_friend_icon', 'my_icon',
-                'my_icon_by_nsa_id') and row.link != link) or not row.file_name:
+                'my_icon_by_nsa_id') and row.link != link) or file_missing:
             download_flag = True
         else:
             temp_image = row
@@ -63,9 +66,10 @@ async def model_get_or_set_temp_image(_type, name: str, link=None, force=False) 
         download_flag = True
     if force:
         download_flag = True
-    if download_flag and link:
+    effective_link = link or (row.link if row else None)
+    if download_flag and effective_link:
         # 通过url下载图片储存至本地
-        image_data = await get_file_url(link)
+        image_data = await get_file_url(effective_link)
         file_name = ""
         # 1024 bytes长度 = 1k
         if image_data and len(image_data) > 200:
@@ -77,7 +81,7 @@ async def model_get_or_set_temp_image(_type, name: str, link=None, force=False) 
             with open(f"{DIR_TEMP_IMAGE}/{_type}/{file_name}", "wb") as f:
                 f.write(image_data)
         temp_image = get_insert_or_update_obj(TempImageTable, {"type": _type, "name": name}, type=_type, name=name,
-                                              link=link,
+                                              link=effective_link,
                                               file_name=file_name)
 
         # 将复制值传给orm,session提交后，获取的数据会失效，无法作为值进行返回，这里必须深度复制

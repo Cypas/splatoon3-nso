@@ -19,6 +19,15 @@ global_dict_ss_user: dict = {}
 # 代理状态跟踪
 _browser_using_proxy: bool = False  # 当前浏览器是否使用代理
 _last_proxy_check_time: float = 0  # 上次代理检测时间
+_PROXY_CHECK_INTERVAL = 300.0
+_browser_lock: asyncio.Lock | None = None
+
+
+def _get_browser_lock() -> asyncio.Lock:
+    global _browser_lock
+    if _browser_lock is None:
+        _browser_lock = asyncio.Lock()
+    return _browser_lock
 
 # ===== 浏览器回收策略 =====
 # 长时间不重建的 Chromium 会持续积累 network service / compositor / V8 堆的内存，
@@ -120,8 +129,7 @@ async def get_app_screenshot(splatoon: Splatoon, key: str = "", url="", mask=Fal
             # await page.goto(f"{SPLATNET3_URL}/?lang=zh-CN")
             # await page.wait_for_timeout(1000)
 
-            # 未匹配，默认地址
-            # url = f"{SPLATNET3_URL}/history/latest"
+            url = f"{SPLATNET3_URL}/history/latest"
             for k, v in ss_url_trans.items():
                 if k in key:
                     url = f"{SPLATNET3_URL}/{v}"
@@ -245,9 +253,8 @@ async def init_browser() -> Browser:
     
     # 代理处理
     if global_proxies:
-        # 检测代理是否可用
         proxy_available = await check_proxy_available()
-        _last_proxy_check_time = asyncio.get_event_loop().time()  # 记录检测时间
+        _last_proxy_check_time = _loop_now()
         
         if proxy_available:
             if plugin_config.splatoon3_proxy_list_mode:
@@ -283,36 +290,31 @@ async def init_browser() -> Browser:
 
 async def get_browser() -> Browser:
     """获取浏览器实例（优化：定期重启释放内存 + 代理状态检查）"""
-    global global_browser, _browser_using_proxy
-    
-    # 检查浏览器是否需要重启
-    need_restart = False
-    
-    if global_browser is None or not global_browser.is_connected():
-        need_restart = True
-    
-    # 检查代理状态是否变化（如果有代理配置）
-    if global_proxies and not need_restart:
-        proxy_available = await check_proxy_available()
-        # 检查当前浏览器是否使用代理（通过检查global_proxies是否为None来判断）
-        # 这里我们简化处理：如果代理状态变化，就重启浏览器
-        # 注意：这种方式在频繁切换代理时可能会有性能问题，但能保证代理状态的一致性
-        
-        # 检查代理状态是否发生变化
-        # 情况1: 当前使用代理，但代理变得不可用
-        if _browser_using_proxy and not proxy_available:
-            logger.info("代理状态变化（不可用），将重启浏览器切换到直连模式")
-            need_restart = True
-        # 情况2: 当前使用直连，但代理变得可用
-        elif not _browser_using_proxy and proxy_available:
-            logger.info("代理状态变化（可用），将重启浏览器切换到代理模式")
-            need_restart = True
-    
-    if need_restart:
-        await cleanup_browser()  # 确保清理旧实例
-        global_browser = await init_browser()
+    global global_browser, _browser_using_proxy, _last_proxy_check_time
 
-    return global_browser
+    async with _get_browser_lock():
+        need_restart = global_browser is None or not global_browser.is_connected()
+
+        if (
+            global_proxies
+            and not need_restart
+            and _active_screenshots <= 1
+            and (_loop_now() - _last_proxy_check_time) >= _PROXY_CHECK_INTERVAL
+        ):
+            proxy_available = await check_proxy_available()
+            _last_proxy_check_time = _loop_now()
+            if _browser_using_proxy and not proxy_available:
+                logger.info("代理状态变化（不可用），将重启浏览器切换到直连模式")
+                need_restart = True
+            elif not _browser_using_proxy and proxy_available:
+                logger.info("代理状态变化（可用），将重启浏览器切换到代理模式")
+                need_restart = True
+
+        if need_restart:
+            await cleanup_browser()
+            global_browser = await init_browser()
+
+        return global_browser
 
 
 async def init_context(cookies=None, viewport: ViewportSize = None) -> BrowserContext:
@@ -335,18 +337,19 @@ async def recycle_browser(force: bool = False):
     :param force: True 时即使有截图在跑也强行回收
     """
     global _browser_uses
-    if not force and _active_screenshots > 0:
-        logger.info(f"有 {_active_screenshots} 个截图任务进行中，跳过本次浏览器回收")
-        return
-    if global_browser is None:
-        return
-    _age_h = (_loop_now() - _browser_born_at) / 3600 if _browser_born_at else -1
-    logger.info(f"回收 Playwright 浏览器：已存活 {_age_h:.1f}h，累计使用 {_browser_uses} 次")
-    try:
-        await cleanup_browser()
-    except Exception as e:
-        logger.warning(f"回收浏览器失败: {e}")
-    _browser_uses = 0
+    async with _get_browser_lock():
+        if not force and _active_screenshots > 0:
+            logger.info(f"有 {_active_screenshots} 个截图任务进行中，跳过本次浏览器回收")
+            return
+        if global_browser is None:
+            return
+        _age_h = (_loop_now() - _browser_born_at) / 3600 if _browser_born_at else -1
+        logger.info(f"回收 Playwright 浏览器：已存活 {_age_h:.1f}h，累计使用 {_browser_uses} 次")
+        try:
+            await cleanup_browser()
+        except Exception as e:
+            logger.warning(f"回收浏览器失败: {e}")
+        _browser_uses = 0
 
 
 async def cleanup_browser():
