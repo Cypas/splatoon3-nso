@@ -1,4 +1,5 @@
 import copy
+import os
 import weakref
 from typing import Type
 from datetime import datetime as dt, timedelta
@@ -145,8 +146,8 @@ async def model_get_temp_image_path(_type, name, link=None, force=False) -> str:
     # logger.info(f"row为{row.__dict__}")
 
     if row and row.file_name:
-        # 存在有效本地缓存
-        path = f"{DIR_TEMP_IMAGE}/{_type}/{row.file_name}"
+        candidate = f"{DIR_TEMP_IMAGE}/{_type}/{row.file_name}"
+        path = candidate if os.path.isfile(candidate) and os.path.getsize(candidate) > 200 else ""
     else:
         # 没有缓存数据或无效缓存 默认返回空，不渲染图片
         path = ""

@@ -68,38 +68,32 @@ kk_c_job_id = str(plugin_config.splatoon3_kk_channel_job_chat_id)
 
 async def notify_to_channel(_msg, _type='msg'):
     """消息通知至频道"""
-    channel_id = ""
-    # log to telegram
+    tg_channel_id = ""
+    kk_channel_id = ""
     if _type == "msg":
-        channel_id = tg_c_chat_id
+        tg_channel_id = tg_c_chat_id
+        kk_channel_id = kk_c_chat_id
     elif _type == "job":
-        channel_id = tg_c_job_id
-
-    # log to kook
-    if _type == "msg":
-        channel_id = kk_c_chat_id
-    elif _type == "job":
-        channel_id = kk_c_job_id
+        tg_channel_id = tg_c_job_id
+        kk_channel_id = kk_c_job_id
 
     bots = get_bots()
-    # 推送至tg
-    if notify_tg_bot_id and channel_id:
+    formatted = f"```\n{_msg}```"
+
+    if notify_tg_bot_id and tg_channel_id:
         tg_bot = bots.get(notify_tg_bot_id)
         if tg_bot:
             try:
-                _msg = f"```\n{_msg}```"
-                await tg_bot.send_message(channel_id, _msg)
+                await tg_bot.send_message(tg_channel_id, formatted)
             except Exception as e:
                 logger.warning(f"tg频道通知消息失败: {e}")
 
-    # 推送至kook
-    if notify_kk_bot_id and channel_id:
+    if notify_kk_bot_id and kk_channel_id:
         kook_bot = bots.get(notify_kk_bot_id)
         if kook_bot:
             try:
-                _msg = f"```\n{_msg}```"
-                await kook_bot.send_channel_msg(channel_id=channel_id,
-                                                message=Kook_MsgSeg.KMarkdown(_msg))
+                await kook_bot.send_channel_msg(channel_id=kk_channel_id,
+                                                message=Kook_MsgSeg.KMarkdown(formatted))
             except Exception as e:
                 logger.warning(f"kook频道通知消息失败: {e}")
 
@@ -152,7 +146,7 @@ async def bot_mixed_send(bot: Bot, event: Event, message: str | bytes = "", file
                               text_start=text_start,
                               text_end=text_end)
     else:
-        await bot_send(bot, event, message, image_width=image_width, skip_ad=skip_ad)
+        await bot_send(bot, event, message, file_name=file_name, image_width=image_width, skip_ad=skip_ad)
 
 
 async def bot_send(bot: Bot, event: Event, message: str | bytes = "", file_name="", image_width=None,
@@ -288,6 +282,28 @@ async def bot_send_login_url_md(bot: Bot, event: Event, url):
     await _qq_bot_send_md(bot, event, qq_msg)
 
 
+def _split_discord_text(text: str, limit: int = 2000) -> list[str]:
+    if len(text) <= limit:
+        return [text]
+    chunks: list[str] = []
+    cur = ""
+    for line in text.splitlines(keepends=True):
+        if len(line) > limit:
+            if cur:
+                chunks.append(cur)
+                cur = ""
+            for i in range(0, len(line), limit):
+                chunks.append(line[i:i + limit])
+        elif len(cur) + len(line) > limit:
+            chunks.append(cur)
+            cur = line
+        else:
+            cur += line
+    if cur:
+        chunks.append(cur)
+    return chunks
+
+
 async def send_msg(bot: Bot, event: Event, msg: str | bytes, file_name="", skip_ad=False, for_push=False):
     """
     公用send_msg
@@ -348,7 +364,12 @@ async def send_msg(bot: Bot, event: Event, msg: str | bytes, file_name="", skip_
                 else:
                     logger.warning(f"QQ send msg error: {e}")
         elif isinstance(bot, Dc_Bot):
-            await bot.send(event, message=Dc_MsgSeg.text(msg), reply_message=reply_mode)
+            try:
+                for idx, chunk in enumerate(_split_discord_text(msg)):
+                    await bot.send(event, message=Dc_MsgSeg.text(chunk),
+                                   reply_message=reply_mode if idx == 0 else False)
+            except Exception as e:
+                logger.warning(f"Discord send msg error: {e}")
 
     elif isinstance(msg, bytes):
         # 图片
@@ -426,9 +447,12 @@ async def send_msg(bot: Bot, event: Event, msg: str | bytes, file_name="", skip_
                 else:
                     logger.warning(f"QQ send msg error: {e}")
         elif isinstance(bot, Dc_Bot):
-            up_file_name = file_name if file_name else "temp.png"
-            await bot.send(event, message=Dc_MsgSeg.attachment(file=up_file_name, content=img),
-                           reply_message=reply_mode)
+            try:
+                up_file_name = file_name if file_name else "temp.png"
+                await bot.send(event, message=Dc_MsgSeg.attachment(file=up_file_name, content=img),
+                               reply_message=reply_mode)
+            except Exception as e:
+                logger.warning(f"Discord send attachment error: {e}")
 
     if not skip_ad and trigger_with_probability():
         if isinstance(bot, QQ_Bot):
@@ -452,7 +476,11 @@ async def send_channel_msg(bot: Bot, source_id, msg: str | bytes):
         elif isinstance(bot, Tg_Bot):
             await bot.send_message(chat_id=source_id, text=msg)
         elif isinstance(bot, Dc_Bot):
-            await bot.send_to(channel_id=source_id, message=Dc_MsgSeg.text(msg))
+            try:
+                for chunk in _split_discord_text(msg):
+                    await bot.send_to(channel_id=source_id, message=Dc_MsgSeg.text(chunk))
+            except Exception as e:
+                logger.warning(f"Discord send channel msg error: {e}")
     elif isinstance(msg, bytes):
         # 图片
         img = msg
@@ -469,8 +497,11 @@ async def send_channel_msg(bot: Bot, source_id, msg: str | bytes):
         elif isinstance(bot, Tg_Bot):
             await bot.send_photo(source_id, img)
         elif isinstance(bot, Dc_Bot):
-            await bot.send_to(channel_id=source_id,
-                              message=Dc_MsgSeg.attachment(file="temp.png", content=img))
+            try:
+                await bot.send_to(channel_id=source_id,
+                                  message=Dc_MsgSeg.attachment(file="temp.png", content=img))
+            except Exception as e:
+                logger.warning(f"Discord send channel attachment error: {e}")
 
 
 async def send_private_msg(bot: Bot, source_id, msg: str | bytes, event=None):
@@ -493,8 +524,12 @@ async def send_private_msg(bot: Bot, source_id, msg: str | bytes, event=None):
         elif isinstance(bot, Tg_Bot):
             await bot.send_message(chat_id=source_id, text=msg)
         elif isinstance(bot, Dc_Bot):
-            channel = await bot.create_DM(recipient_id=source_id)
-            await bot.send_to(channel_id=channel.id, message=Dc_MsgSeg.text(msg))
+            try:
+                channel = await bot.create_DM(recipient_id=source_id)
+                for chunk in _split_discord_text(msg):
+                    await bot.send_to(channel_id=channel.id, message=Dc_MsgSeg.text(chunk))
+            except Exception as e:
+                logger.warning(f"Discord send private msg error: {e}")
 
     elif isinstance(msg, bytes):
         # 图片
@@ -519,9 +554,12 @@ async def send_private_msg(bot: Bot, source_id, msg: str | bytes, event=None):
         elif isinstance(bot, Tg_Bot):
             await bot.send_photo(source_id, img)
         elif isinstance(bot, Dc_Bot):
-            channel = await bot.create_DM(recipient_id=source_id)
-            await bot.send_to(channel_id=channel.id,
-                              message=Dc_MsgSeg.attachment(file="temp.png", content=img))
+            try:
+                channel = await bot.create_DM(recipient_id=source_id)
+                await bot.send_to(channel_id=channel.id,
+                                  message=Dc_MsgSeg.attachment(file="temp.png", content=img))
+            except Exception as e:
+                logger.warning(f"Discord send private attachment error: {e}")
 
 
 async def _qq_bot_send_md(bot: QQ_Bot, event: Event, qq_md):
